@@ -1,0 +1,79 @@
+services:
+  postgres:
+    image: pgvector/pgvector:pg16
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-workbench_user}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-workbench_dev_pass_change_me}
+      POSTGRES_DB: ${POSTGRES_DB:-rider_workbench}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./scripts/init_postgres.sql:/docker-entrypoint-initdb.d/01_init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-workbench_user} -d ${POSTGRES_DB:-rider_workbench}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    networks:
+      - workbench_net
+
+  redis:
+    image: redis:7.2-alpine
+    command: ["redis-server", "--appendonly", "yes"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    networks:
+      - workbench_net
+
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      ENVIRONMENT: ${ENVIRONMENT:-development}
+      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-workbench_user}:${POSTGRES_PASSWORD:-workbench_dev_pass_change_me}@postgres:5432/${POSTGRES_DB:-rider_workbench}
+      REDIS_URL: redis://redis:6379/0
+      JWT_SECRET: ${JWT_SECRET:-dev-workbench-jwt-secret-change-in-production-32bytes}
+      VAULT_MODE: ${VAULT_MODE:-mock}
+      VAULT_BASE_URL: ${VAULT_BASE_URL:-http://vault-service:8005}
+      VAULT_HMAC_SECRET: ${VAULT_HMAC_SECRET:-dev-vault-token-hmac-secret-change-in-production-32b}
+      WEBHOOK_DEFAULT_SECRET: ${WEBHOOK_DEFAULT_SECRET:-dev-webhook-hmac-signing-secret-change-in-production}
+      LLM_PROVIDER: ${LLM_PROVIDER:-local_mock}
+      LLM_BASE_URL: ${LLM_BASE_URL:-http://localhost:8001/v1}
+      LLM_MODEL: ${LLM_MODEL:-local-mock-recruiter-v1}
+      SEED_DEMO_DATA: ${SEED_DEMO_DATA:-true}
+    ports:
+      - "${API_PORT:-8000}:8000"
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz')\""]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    networks:
+      - workbench_net
+
+  frontend:
+    build:
+      context: .
+      dockerfile: Dockerfile.frontend
+    depends_on:
+      api:
+        condition: service_healthy
+    ports:
+      - "${FRONTEND_PORT:-3000}:80"
+    networks:
+      - workbench_net
+
+volumes:
+  postgres_data:
+
+networks:
+  workbench_net:
+    driver: bridge
