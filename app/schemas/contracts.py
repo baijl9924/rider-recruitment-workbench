@@ -172,6 +172,7 @@ class CandidateFieldEditItem(BaseModel):
 
 # --- Candidate ---
 class CandidateCreateRequest(BaseModel):
+    id: str | None = Field(default=None, max_length=64)
     name: str | None = Field(default=None, max_length=64)
     phone: str | None = Field(default=None, max_length=32)
     name_token: str | None = Field(default=None, max_length=128)
@@ -217,6 +218,7 @@ class CandidateTransitionRequest(BaseModel):
 
 class RevealPhoneRequest(BaseModel):
     reason: str = Field(..., min_length=1, max_length=500)
+    approval_id: str | None = Field(default=None, max_length=128)
 
 
 class RevealPhoneResponse(BaseModel):
@@ -543,6 +545,44 @@ class WorkbenchSummaryResponse(BaseModel):
     total_leads: int
     outbox_pending: int
     outbox_delivered: int
+
+
+# --- Contract v1 Cross-Service Station/Slot/Handoff DTOs ---
+class ContractStationDTO(BaseModel):
+    id: str
+    name: str
+    city_id: str
+    district: str
+    address: str
+    lat: float
+    lng: float
+    open_quota: int
+    distance_km: float | None = None
+
+
+class ContractSlotDTO(BaseModel):
+    station_id: str
+    slot_start: str
+    remaining_seats: int
+
+
+class HandoffCreateRequest(BaseModel):
+    session_id: str = Field(default="", max_length=64)
+    candidate_id: str = Field(..., min_length=1, max_length=64)
+    city_id: str = Field(default="beijing", max_length=64)
+    reason: str = Field(default="user_requested", max_length=256)
+    summary: str = Field(default="", max_length=1000)
+
+
+class HandoffDTO(BaseModel):
+    id: str
+    session_id: str
+    candidate_id: str
+    city_id: str
+    reason: str
+    summary: str
+    status: str = "open"
+    created_at: datetime.datetime
 
 
 CandidateDetailResponse.model_rebuild()

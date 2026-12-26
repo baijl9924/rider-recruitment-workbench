@@ -5,7 +5,7 @@ from __future__ import annotations
 import datetime
 from typing import Literal
 
-from fastapi import APIRouter, Depends, Query, Request
+from fastapi import APIRouter, Body, Depends, Query, Request
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -24,6 +24,8 @@ from app.schemas.contracts import (
     BookingCreateRequest,
     BookingRescheduleRequest,
     BookingResponse,
+    HandoffCreateRequest,
+    HandoffDTO,
     InterviewScheduleResponse,
 )
 from app.services import booking_service
@@ -109,8 +111,8 @@ async def reschedule_booking_endpoint(
 @router.post("/bookings/{booking_id}/cancel", response_model=BookingResponse)
 async def cancel_booking_endpoint(
     booking_id: str,
-    body: BookingCancelRequest,
     request: Request,
+    body: BookingCancelRequest | None = Body(default=None),
     principal: StaffPrincipal | CandidatePrincipal = Depends(require_staff_or_candidate),
     session: AsyncSession = Depends(get_db_session),
 ) -> BookingResponse:
@@ -119,7 +121,7 @@ async def cancel_booking_endpoint(
         session,
         database_url=request.app.state.settings.database_url,
         booking_id=booking_id,
-        req=body,
+        req=body or BookingCancelRequest(),
         actor_id=actor,
     )
 
@@ -152,4 +154,49 @@ async def get_interview_schedule_endpoint(
         view=view,
         target_date=date,
         station_id=station_id,
+    )
+
+
+@router.post("/handoffs", response_model=HandoffDTO, status_code=201)
+async def create_handoff_endpoint(
+    body: HandoffCreateRequest,
+    principal: StaffPrincipal | CandidatePrincipal = Depends(require_staff_or_candidate),
+    session: AsyncSession = Depends(get_db_session),
+) -> HandoffDTO:
+    """Contract v1 human handoff ticket creation with candidate state transition + HMAC outbox event."""
+    import uuid
+    from app.db.models import utcnow
+    from app.services.outbox_service import enqueue_outbox_event
+
+    cand = await session.get(Candidate, body.candidate_id)
+    now = utcnow()
+    if cand is not None and cand.status not in ("hired", "rejected", "handoff"):
+        cand.status = "handoff"
+        cand.handoff_reason = f"{body.reason}: {body.summary}".strip(": ")
+        cand.updated_at = now
+    handoff_id = f"hof_{uuid.uuid4().hex[:12]}"
+    await enqueue_outbox_event(
+        session,
+        event_type="handoff.requested",
+        aggregate_type="handoff",
+        aggregate_id=handoff_id,
+        payload={
+            "handoff_id": handoff_id,
+            "session_id": body.session_id,
+            "candidate_id": body.candidate_id,
+            "city_id": body.city_id,
+            "reason": body.reason,
+            "summary": body.summary,
+        },
+    )
+    await session.commit()
+    return HandoffDTO(
+        id=handoff_id,
+        session_id=body.session_id,
+        candidate_id=body.candidate_id,
+        city_id=body.city_id,
+        reason=body.reason,
+        summary=body.summary,
+        status="open",
+        created_at=now,
     )

@@ -119,6 +119,19 @@ class VaultClient:
         return TokenizeResult(token=existing.token, pii_type=existing.pii_type, masked=existing.masked)
 
     async def get_masked(self, session: AsyncSession, *, token: str) -> tuple[str, str]:
+        if self.settings.vault_mode == "http":
+            headers = {}
+            if self.settings.vault_service_token:
+                headers["Authorization"] = f"Bearer {self.settings.vault_service_token}"
+            async with httpx.AsyncClient(timeout=5.0) as client:
+                resp = await client.get(
+                    f"{self.settings.vault_base_url.rstrip('/')}/api/v1/vault/mask/{token}",
+                    headers=headers,
+                )
+            if resp.status_code >= 400:
+                raise AppError(resp.status_code, "TOKEN_NOT_FOUND", f"Vault token '{token}' not found.")
+            body = resp.json()
+            return body.get("type", "other"), body.get("masked", "****")
         rec = await session.get(VaultMockRecord, token)
         if rec is None:
             raise AppError(404, "TOKEN_NOT_FOUND", f"Vault token '{token}' not found.")
@@ -131,6 +144,8 @@ class VaultClient:
         token: str,
         reason: str,
         staff: StaffPrincipal,
+        approval_id: str | None = None,
+        caller_bearer_token: str | None = None,
     ) -> DetokenizeResult:
         clean_reason = (reason or "").strip()
 
@@ -172,12 +187,16 @@ class VaultClient:
 
         if self.settings.vault_mode == "http":
             headers = {}
-            if self.settings.vault_service_token:
-                headers["Authorization"] = f"Bearer {self.settings.vault_service_token}"
+            bearer = caller_bearer_token or self.settings.vault_service_token
+            if bearer:
+                headers["Authorization"] = f"Bearer {bearer}"
+            detok_payload = {"token": token, "reason": clean_reason}
+            if approval_id:
+                detok_payload["approval_id"] = approval_id
             async with httpx.AsyncClient(timeout=5.0) as client:
                 resp = await client.post(
                     f"{self.settings.vault_base_url.rstrip('/')}/api/v1/vault/detokenize",
-                    json={"token": token, "reason": clean_reason},
+                    json=detok_payload,
                     headers=headers,
                 )
             if resp.status_code >= 400:

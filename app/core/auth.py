@@ -9,7 +9,7 @@ from enum import Enum
 from typing import Any
 
 import jwt
-from fastapi import Depends, Request
+from fastapi import Depends, Header, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 from app.config import Settings, get_settings
@@ -175,7 +175,8 @@ async def require_staff(
         raise AppError(401, "UNAUTHORIZED", "Missing Bearer JWT token.")
     settings: Settings = getattr(request.app.state, "settings", None) or get_settings()
     payload = decode_token(creds.credentials, settings=settings)
-    if payload.get("type") != "staff":
+    tok_type = payload.get("type") or payload.get("token_type") or payload.get("typ")
+    if tok_type != "staff":
         raise AppError(403, "FORBIDDEN_TOKEN_TYPE", "Staff Bearer JWT required.")
     try:
         role = StaffRole(payload["role"])
@@ -194,12 +195,14 @@ async def require_staff(
 async def require_staff_or_candidate(
     request: Request,
     creds: HTTPAuthorizationCredentials | None = Depends(bearer_scheme),
+    x_session_token: str | None = Header(default=None, alias="X-Session-Token"),
 ) -> StaffPrincipal | CandidatePrincipal:
-    if creds is None or not creds.credentials:
+    raw = (creds.credentials if creds and creds.credentials else None) or x_session_token
+    if not raw:
         raise AppError(401, "UNAUTHORIZED", "Missing authentication token.")
     settings: Settings = getattr(request.app.state, "settings", None) or get_settings()
-    payload = decode_token(creds.credentials, settings=settings)
-    tok_type = payload.get("type")
+    payload = decode_token(raw, settings=settings)
+    tok_type = payload.get("type") or payload.get("token_type") or payload.get("typ")
     if tok_type == "staff":
         return StaffPrincipal(
             user_id=str(payload["sub"]),
@@ -209,10 +212,10 @@ async def require_staff_or_candidate(
             cities=tuple(payload.get("cities", [])),
             stations=tuple(payload.get("stations", [])),
         )
-    if tok_type == "candidate":
+    if tok_type in ("candidate", "candidate_session"):
         return CandidatePrincipal(
             candidate_id=str(payload["sub"]),
-            session_id=str(payload.get("session_id", "")),
+            session_id=str(payload.get("session_id") or payload.get("sid") or ""),
         )
     raise AppError(401, "INVALID_TOKEN", "Unknown token type.")
 

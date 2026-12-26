@@ -167,12 +167,16 @@ async def reveal_candidate_phone_endpoint(
     session: AsyncSession = Depends(get_db_session),
 ) -> RevealPhoneResponse:
     """One-time plaintext phone reveal via Task 5 Vault detokenize (mandatory reason, audit-logged, no-store)."""
+    auth_hdr = request.headers.get("authorization", "")
+    caller_jwt = auth_hdr.split(" ", 1)[1].strip() if auth_hdr.lower().startswith("bearer ") else None
     result = await candidate_service.reveal_candidate_phone(
         session,
         candidate_id=candidate_id,
         reason=body.reason,
         staff=staff,
         vault=request.app.state.vault_client,
+        approval_id=body.approval_id,
+        caller_bearer_token=caller_jwt,
     )
     response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, private"
     response.headers["Pragma"] = "no-cache"

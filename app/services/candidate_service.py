@@ -150,9 +150,16 @@ async def create_candidate(
     else:
         raise AppError(422, "PHONE_REQUIRED", "Either 'phone' or 'phone_token' must be provided.")
 
-    dup = (await session.execute(select(Candidate).where(Candidate.phone_token == phone_token))).scalar_one_or_none()
-    if dup is not None:
-        raise AppError(409, "DUPLICATE_CANDIDATE", f"Candidate with phone_token '{phone_token}' already exists.")
+    if req.id:
+        existing_by_id = await session.get(Candidate, req.id)
+        if existing_by_id is not None:
+            st_map, rec_map = await _load_lookup_maps(session)
+            return build_candidate_response(existing_by_id, station_names=st_map, recruiter_names=rec_map)
+
+    if not phone_token.startswith("pending_"):
+        dup = (await session.execute(select(Candidate).where(Candidate.phone_token == phone_token))).scalar_one_or_none()
+        if dup is not None:
+            raise AppError(409, "DUPLICATE_CANDIDATE", f"Candidate with phone_token '{phone_token}' already exists.")
 
     if req.station_id:
         st = await session.get(Station, req.station_id)
@@ -170,30 +177,33 @@ async def create_candidate(
     )
 
     now = utcnow()
-    cand = Candidate(
-        name_token=name_token,
-        phone_token=phone_token,
-        name_masked=name_masked,
-        phone_masked=phone_masked,
-        birth_ym=req.birth_ym,
-        area_text=req.area_text,
-        job_type=req.job_type,
-        has_ebike=req.has_ebike,
-        start_text=req.start_text,
-        experience_text=req.experience_text,
-        health_cert=req.health_cert,
-        source_channel=req.source_channel,
-        city=req.city,
-        station_id=req.station_id,
-        status=req.status,
-        consent_version=req.consent_version,
-        consent_at=req.consent_at or now,
-        retention_until=req.retention_until or (now + datetime.timedelta(days=90)),
-        assigned_recruiter_id=req.assigned_recruiter_id,
-        intent_score=intent_score,
-        ai_summary=req.ai_summary or _default_summary(req),
-        dialog_highlights_json=json.dumps(req.dialog_highlights, ensure_ascii=False),
-    )
+    cand_kwargs: dict[str, Any] = {
+        "name_token": name_token,
+        "phone_token": phone_token,
+        "name_masked": name_masked,
+        "phone_masked": phone_masked,
+        "birth_ym": req.birth_ym,
+        "area_text": req.area_text,
+        "job_type": req.job_type,
+        "has_ebike": req.has_ebike,
+        "start_text": req.start_text,
+        "experience_text": req.experience_text,
+        "health_cert": req.health_cert,
+        "source_channel": req.source_channel,
+        "city": req.city,
+        "station_id": req.station_id,
+        "status": req.status,
+        "consent_version": req.consent_version,
+        "consent_at": req.consent_at or now,
+        "retention_until": req.retention_until or (now + datetime.timedelta(days=90)),
+        "assigned_recruiter_id": req.assigned_recruiter_id,
+        "intent_score": intent_score,
+        "ai_summary": req.ai_summary or _default_summary(req),
+        "dialog_highlights_json": json.dumps(req.dialog_highlights, ensure_ascii=False),
+    }
+    if req.id:
+        cand_kwargs["id"] = req.id
+    cand = Candidate(**cand_kwargs)
     session.add(cand)
     await session.flush()
 
@@ -490,6 +500,8 @@ async def reveal_candidate_phone(
     reason: str,
     staff: StaffPrincipal,
     vault: VaultClient,
+    approval_id: str | None = None,
+    caller_bearer_token: str | None = None,
 ) -> RevealPhoneResponse:
     cand = await session.get(Candidate, candidate_id)
     if cand is None:
@@ -500,6 +512,8 @@ async def reveal_candidate_phone(
         token=cand.phone_token,
         reason=reason,
         staff=staff,
+        approval_id=approval_id,
+        caller_bearer_token=caller_bearer_token,
     )
     await session.commit()
     return RevealPhoneResponse(
